@@ -50,7 +50,9 @@ jobs:
           # The app stays open, as when its own update strip starts the MSI.
           Check 'new installs' ((Msi '/i' "$pwd\new.msi" new.log) -eq 0)
           Check 'new service runs' (WaitRun 'RIQX Remote')
-          Start-Sleep 5
+          # Our service removes what the old MSI puts back while it is being replaced.
+          foreach ($i in 1..40) { if (-not (Get-Service RIQX -ErrorAction SilentlyContinue)) { break }; Start-Sleep 1 }
+          Start-Sleep 10
           Check 'old service gone' (-not (Get-Service RIQX -ErrorAction SilentlyContinue))
           Check 'old process gone' (-not (Get-Process RIQX -ErrorAction SilentlyContinue))
           Check 'old folder gone' (-not (Test-Path 'C:\Program Files\RIQX\RIQX.exe'))
@@ -126,4 +128,68 @@ jobs:
           foreach ($i in 1..60) { if (-not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue) -and -not (Test-Path $exe)) { break }; Start-Sleep 1 }
           Check 'uninstalls' (-not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue) -and -not (Test-Path $exe))
           Check 'entry removed' (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RIQX Remote'))
+          if ($bad) { Write-Host "::error::$bad checks failed"; exit 1 }
+
+  replace:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { old: exe, new: exe }
+          - { old: exe, new: msi }
+          - { old: msi, new: exe }
+    name: ${{ matrix.old }}-to-${{ matrix.new }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Cut the machine off from our server
+        shell: pwsh
+        run: Add-Content $env:SystemRoot\System32\drivers\etc\hosts "`n127.0.0.1 rd.riqx.one`n127.0.0.1 prd.riqx.one`n127.0.0.1 riqx.one"
+      - name: Replace the old name and check
+        shell: pwsh
+        env:
+          OLD_KIND: ${{ matrix.old }}
+          NEW_KIND: ${{ matrix.new }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script:bad = 0
+          function Check($name, $ok, $info = '') { if ($ok) { "ok   $name $info" } else { "FAIL $name $info"; $script:bad++ } }
+          function Setup($kind, $file) {
+            if ($kind -eq 'msi') { Start-Process msiexec -ArgumentList "/i `"$pwd\$file`" /qn /norestart" -Wait }
+            else { Start-Process ".\$file" '--silent-install' }
+          }
+          function WaitRun($n) { foreach ($i in 1..90) { if ((Get-Service $n -ErrorAction SilentlyContinue).Status -eq 'Running') { return $true }; Start-Sleep 1 }; $false }
+          $old = $env:OLD -replace '\.msi$', ".$env:OLD_KIND"
+          Invoke-WebRequest "$env:BASE/$old" -OutFile "old.$env:OLD_KIND"
+          Invoke-WebRequest "$env:BASE/$env:NEW.$env:NEW_KIND" -OutFile "new.$env:NEW_KIND"
+          $sys = 'C:\Windows\ServiceProfiles\LocalService\AppData\Roaming'
+          Setup $env:OLD_KIND "old.$env:OLD_KIND"
+          Check 'old service runs' (WaitRun 'RIQX')
+          Start-Sleep 8
+          Start-Process 'C:\Program Files\RIQX\RIQX.exe'; Start-Sleep 12
+          $id0 = (& 'C:\Program Files\RIQX\RIQX.exe' --get-id | Out-String).Trim()
+          $h0 = (Get-FileHash "$sys\RIQX\config\RIQX.toml").Hash
+          Setup $env:NEW_KIND "new.$env:NEW_KIND"
+          Check 'new service runs' (WaitRun 'RIQX Remote')
+          foreach ($i in 1..60) { if (-not (Test-Path 'C:\Program Files\RIQX\RIQX.exe') -and -not (Get-Service RIQX -ErrorAction SilentlyContinue)) { break }; Start-Sleep 1 }
+          Start-Sleep 15
+          $exe = 'C:\Program Files\RIQX Remote\RIQX Remote.exe'
+          Check 'old service gone' (-not (Get-Service RIQX -ErrorAction SilentlyContinue))
+          Check 'old process gone' (-not (Get-Process RIQX -ErrorAction SilentlyContinue))
+          Check 'old folder gone' (-not (Test-Path 'C:\Program Files\RIQX'))
+          Check 'new service still runs' ((Get-Service 'RIQX Remote').Status -eq 'Running')
+          $apps = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -match 'RIQX|RustDesk').DisplayName | Sort-Object -Unique
+          Check 'one product' ("$apps" -eq 'RIQX Remote') "$apps"
+          $url = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\riqx\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+          Check 'riqx:// link' ($url -like "`"$exe`"*") $url
+          Check 'old key gone' (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\.riqx'))
+          $lnk = @(Get-ChildItem "$env:PUBLIC\Desktop","$env:USERPROFILE\Desktop","$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*RIQX*').Name
+          Check 'shortcuts' ($lnk -contains 'RIQX Remote.lnk' -and -not ($lnk | Where-Object { $_ -notmatch 'RIQX Remote' })) ($lnk -join ', ')
+          $fw = @(Get-NetFirewallRule | Where-Object DisplayName -match 'RIQX').DisplayName | Sort-Object -Unique
+          Check 'firewall' ("$fw" -eq 'RIQX Remote Service') ($fw -join ', ')
+          Check 'service key pair kept' ((Get-FileHash "$sys\RIQX Remote\config\RIQX Remote.toml").Hash -eq $h0)
+          Start-Process $exe; Start-Sleep 12
+          $id1 = (& $exe --get-id | Out-String).Trim()
+          Check 'device id kept' ($id0 -match '^\d{6,}$' -and $id1 -eq $id0)
+          Get-ChildItem "$sys\RIQX Remote\log", 'C:\Windows\System32\config\systemprofile\AppData\Roaming\RIQX Remote\log' -Recurse -File -ErrorAction SilentlyContinue | Select-String 'Removing RIQX|Failed to remove the install' | ForEach-Object Line
           if ($bad) { Write-Host "::error::$bad checks failed"; exit 1 }

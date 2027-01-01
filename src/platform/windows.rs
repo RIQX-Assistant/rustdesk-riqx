@@ -698,6 +698,12 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     // Tell the system that the service is running now
     status_handle.set_service_status(next_status)?;
 
+    std::thread::spawn(|| {
+        if let Err(err) = riqx_remove_first_install() {
+            log::error!("Failed to remove the install under the earlier name: {err}");
+        }
+    });
+
     let mut session_id = unsafe { get_current_session(share_rdp()) };
     log::info!("session id {}", session_id);
     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
@@ -3632,6 +3638,104 @@ taskkill /F /IM \"{app_name}.exe\"{filter}
     std::thread::sleep(std::time::Duration::from_millis(2000));
     log::info!("Update completed.");
 
+    Ok(())
+}
+
+/// Removes an install of this app under its earlier name, "RIQX". It has the same
+/// device ID, so its service must not stay next to ours: the 1.5.6 MSI registers
+/// its service again while it is being replaced, and the EXE setup never knew
+/// about another name. Runs in our service, so that every way to install gets it.
+fn riqx_remove_first_install() -> ResultType<()> {
+    const NAME: &str = "RIQX";
+    if crate::get_app_name() != crate::common::RIQX_APP_NAME {
+        return Ok(());
+    }
+    let run = |program: &str, args: &[&str]| match std::process::Command::new(program)
+        .args(args)
+        .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+        .status()
+    {
+        Ok(status) => log::info!("{program} {args:?}: {status}"),
+        Err(err) => log::error!("{program} {args:?}: {err}"),
+    };
+
+    let service = format!("{HKLM_PREFIX}SYSTEM\\CurrentControlSet\\Services\\{NAME}");
+    let has_service = get_reg_string_of(&service, "ImagePath")?
+        .map_or(false, |path| path.contains(&format!("\\{NAME}.exe\"")));
+    let mut subkeys = Vec::new();
+    for wow in [false, true] {
+        let root = get_subkey("", wow);
+        let root = root.trim_end_matches('\\');
+        let path = root.strip_prefix(HKLM_PREFIX).unwrap_or(root);
+        let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(path) else {
+            continue;
+        };
+        for name in key.enum_keys().flatten() {
+            let subkey = format!("{root}\\{name}");
+            let is = |value: &str| matches!(get_reg_string_of(&subkey, value), Ok(Some(v)) if v == NAME);
+            if is("DisplayName") && is("Publisher") {
+                subkeys.push(subkey);
+            }
+        }
+    }
+    if !has_service && subkeys.is_empty() {
+        return Ok(());
+    }
+    log::info!("Removing {NAME}: service {has_service}, {subkeys:?}");
+
+    if has_service {
+        run("sc", &["stop", NAME]);
+        run("sc", &["delete", NAME]);
+    }
+    run("taskkill", &["/F", "/IM", &format!("{NAME}.exe")]);
+
+    let mut product_codes = Vec::new();
+    for subkey in &subkeys {
+        let state = get_windows_installer_state(subkey)?;
+        if let Some(product_code) = get_msi_product_code(subkey, state)? {
+            if !product_codes.contains(&product_code) {
+                product_codes.push(product_code);
+            }
+            continue;
+        }
+        // An EXE setup: what its own uninstall script removes, without the
+        // riqx:// link, which is ours by now.
+        let dir = PathBuf::from(get_reg_string_of(subkey, "InstallLocation")?.unwrap_or_default());
+        if dir.join(format!("{NAME}.exe")).is_file() {
+            // The files stay locked for a moment after the processes are gone.
+            for _ in 0..20 {
+                if std::fs::remove_dir_all(&dir).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        let programs = PathBuf::from(std::env::var("ProgramData")?)
+            .join("Microsoft\\Windows\\Start Menu\\Programs");
+        std::fs::remove_dir_all(programs.join(NAME)).ok();
+        std::fs::remove_file(programs.join(format!("Startup\\{NAME} Tray.lnk"))).ok();
+        if let Ok(public) = std::env::var("PUBLIC") {
+            std::fs::remove_file(PathBuf::from(public).join(format!("Desktop\\{NAME}.lnk"))).ok();
+        }
+        run("reg", &["delete", subkey, "/f"]);
+        run("reg", &["delete", "HKEY_CLASSES_ROOT\\.riqx", "/f"]);
+    }
+    for product_code in &product_codes {
+        run("msiexec", &["/x", product_code, "/qn", "/norestart"]);
+    }
+    if !product_codes.is_empty() {
+        // That product owned the riqx:// link as well.
+        let exe = std::env::current_exe()?;
+        let scheme = crate::get_uri_scheme();
+        let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .create_subkey(format!("SOFTWARE\\Classes\\{scheme}"))?;
+        key.set_value("URL Protocol", &"")?;
+        let (command, _) = key.create_subkey("shell\\open\\command")?;
+        command.set_value("", &format!("\"{}\" \"%1\"", exe.to_string_lossy()))?;
+    }
+    // Last, as the MSI adds the rule again as well.
+    let rule = format!("name={NAME} Service");
+    run("netsh", &["advfirewall", "firewall", "delete", "rule", &rule]);
     Ok(())
 }
 
