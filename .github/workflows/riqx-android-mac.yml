@@ -9,6 +9,10 @@ on:
       upload-tag:
         type: string
         default: "riqx-1.5.7-mobile-mac"
+      mac-only:
+        description: "Build the two macOS apps only"
+        type: boolean
+        default: false
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -154,7 +158,16 @@ jobs:
 
       - name: Install build runtime
         run: |
-          brew install llvm create-dmg
+          # Homebrew has no llvm bottle for Intel any more and would compile it for hours.
+          # The image ships llvm@18; bindgen only needs its libclang.
+          if [ "${{ matrix.job.arch }}" = "x86_64" ]; then
+              brew install create-dmg
+              for d in "$(brew --prefix llvm@18)/lib" "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"; do
+                  if [ -f "$d/libclang.dylib" ]; then echo "LIBCLANG_PATH=$d" | tee -a "$GITHUB_ENV"; break; fi
+              done
+          else
+              brew install llvm create-dmg
+          fi
           # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
@@ -314,6 +327,7 @@ jobs:
 
   build-rustdesk-android:
     needs: [generate-bridge]
+    if: ${{ !inputs.mac-only }}
     name: build rustdesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     strategy:
