@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "RIQX" "\0"
-            VALUE "FileDescription", "RIQX Remote Desktop" "\0"
+            VALUE "FileDescription", "RIQX Remote" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "riqx" "\0"
             VALUE "LegalCopyright", "Copyright © 2026 RIQX. Based on RustDesk (AGPL-3.0)." "\0"
-            VALUE "OriginalFilename", "RIQX.exe" "\0"
-            VALUE "ProductName", "RIQX" "\0"
+            VALUE "OriginalFilename", "RIQX Remote.exe" "\0"
+            VALUE "ProductName", "RIQX Remote" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

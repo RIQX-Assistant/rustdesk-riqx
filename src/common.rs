@@ -1090,7 +1090,25 @@ pub fn is_rustdesk() -> bool {
 
 #[inline]
 pub fn get_uri_prefix() -> String {
-    format!("{}://", get_app_name().to_lowercase())
+    format!("{}://", get_uri_scheme())
+}
+
+/// RIQX: a URL scheme cannot hold the space in the app name, and the console's
+/// links already use this one.
+#[inline]
+pub fn get_uri_scheme() -> String {
+    let app_name = get_app_name();
+    if app_name == RIQX_APP_NAME {
+        "riqx".to_owned()
+    } else {
+        app_name.to_lowercase()
+    }
+}
+
+/// RIQX: the app name as one lowercase word, for file extensions and registry keys.
+#[inline]
+pub fn get_app_ident() -> String {
+    get_app_name().to_lowercase().replace(' ', "-")
 }
 
 #[cfg(target_os = "macos")]
@@ -1098,7 +1116,8 @@ pub fn get_full_name() -> String {
     format!(
         "{}.{}",
         hbb_common::config::ORG.read().unwrap(),
-        hbb_common::config::APP_NAME.read().unwrap(),
+        // The config folder and the launchd labels: no spaces, as in ProjectDirs.
+        get_app_name().replace(' ', "-"),
     )
 }
 
@@ -2462,23 +2481,52 @@ fn load_riqx_client_defaults() {
     );
 }
 
-// RIQX build: earlier builds ran as "RustDesk", and the ID, key pair and
-// password live in files named after the app. Copy them once, before any
-// config static is loaded; the main file goes last so an interrupted copy is
-// retried on the next start. Each process migrates its own profile (the
-// Windows service its LocalService profile, the UI the user's %APPDATA%).
+pub const RIQX_APP_NAME: &str = "RIQX Remote";
+
+// RIQX build: earlier builds ran as "RIQX", and before that as "RustDesk". The
+// ID, key pair and passwords live in files named after the app. They are
+// encrypted with the machine, not the name, so a copy under the new name keeps
+// them. Copy them once, before any config static is loaded; the main file goes
+// last so an interrupted copy is retried on the next start. Each process migrates
+// its own profile (the Windows service its LocalService profile, the UI the
+// user's %APPDATA%).
 fn riqx_rename_app() {
-    const OLD_NAME: &str = "RustDesk";
-    const NEW_NAME: &str = "RIQX";
-    if *config::APP_NAME.read().unwrap() != OLD_NAME {
+    const UPSTREAM_NAME: &str = "RustDesk";
+    const FIRST_NAME: &str = "RIQX";
+    if *config::APP_NAME.read().unwrap() != UPSTREAM_NAME {
         return;
     }
-    let old_dir = config::Config::path("");
-    *config::APP_NAME.write().unwrap() = NEW_NAME.to_owned();
+    let upstream_dir = config::Config::path("");
+    *config::APP_NAME.write().unwrap() = RIQX_APP_NAME.to_owned();
     let new_dir = config::Config::path("");
-    if let Err(err) = riqx_migrate_config(&old_dir, &new_dir, OLD_NAME, NEW_NAME) {
-        log::error!("Failed to migrate {OLD_NAME} config: {err}");
+    let first_dir = riqx_first_config_dir(&new_dir, FIRST_NAME);
+    for (old_dir, old_name) in [(&first_dir, FIRST_NAME), (&upstream_dir, UPSTREAM_NAME)] {
+        if let Err(err) = riqx_migrate_config(old_dir, &new_dir, old_name, RIQX_APP_NAME) {
+            log::error!("Failed to migrate {old_name} config: {err}");
+            // An older config must not take the place of the newer one.
+            return;
+        }
     }
+}
+
+// The same folder with the earlier app name in it; unchanged on Android, where
+// the folder does not carry the name. macOS writes the space as a hyphen.
+fn riqx_first_config_dir(new_dir: &std::path::Path, first_name: &str) -> std::path::PathBuf {
+    let hyphenated = format!(".{}", RIQX_APP_NAME.replace(' ', "-"));
+    new_dir
+        .components()
+        .map(|component| {
+            let part = component.as_os_str();
+            match part.to_str() {
+                Some(name) if name == RIQX_APP_NAME => first_name.into(),
+                Some(name) => match name.strip_suffix(&hyphenated) {
+                    Some(org) => format!("{org}.{first_name}").into(),
+                    None => part.to_owned(),
+                },
+                None => part.to_owned(),
+            }
+        })
+        .collect::<std::path::PathBuf>()
 }
 
 fn riqx_migrate_config(
@@ -2503,7 +2551,12 @@ fn riqx_migrate_config(
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if name == old_main_name || !name.starts_with(old_name) || !entry.file_type()?.is_file() {
+        // "RIQX Remote..." also starts with "RIQX" when both share one folder.
+        if name == old_main_name
+            || !name.starts_with(old_name)
+            || name.starts_with(new_name)
+            || !entry.file_type()?.is_file()
+        {
             continue;
         }
         let target = new_dir.join(format!("{new_name}{}", &name[old_name.len()..]));

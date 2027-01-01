@@ -223,7 +223,7 @@ class RiqxUpdate extends ChangeNotifier {
     final dir = await _folder();
     if (!await dir.exists()) await dir.create(recursive: true);
     final target =
-        File('${dir.path}${Platform.pathSeparator}RIQX-${f.version}.${f.ext}');
+        File('${dir.path}${Platform.pathSeparator}RIQX-Remote-${f.version}.${f.ext}');
     if (!await riqxFileMatches(target, f.sha256)) {
       progress = 0;
       notifyListeners();
@@ -306,9 +306,9 @@ class RiqxUpdate extends ChangeNotifier {
         title: Text(fa ? 'نصب نسخهٔ تازه' : 'Install the new version'),
         content: Text(fa
             ? 'نسخهٔ ${_iso(f.version)} آماده است.\n'
-                'برای نصب، RIQX بسته و بعد از چند ثانیه دوباره باز می‌شود و اگر الان اتصالی دارید قطع می‌شود. ویندوز هم یک بار اجازه می‌خواهد.'
+                'برای نصب، RIQX Remote بسته و بعد از چند ثانیه دوباره باز می‌شود و اگر الان اتصالی دارید قطع می‌شود. ویندوز هم یک بار اجازه می‌خواهد.'
             : 'Version ${f.version} is ready.\n'
-                'RIQX will close and open again after a few seconds, and any connection you have now will drop. Windows will ask for permission once.'),
+                'RIQX Remote will close and open again after a few seconds, and any connection you have now will drop. Windows will ask for permission once.'),
         actions: [
           dialogButton(fa ? 'بعداً' : 'Later',
               onPressed: () => close(false), isOutline: true),
@@ -415,12 +415,12 @@ class _RiqxUpdateStripState extends State<RiqxUpdateStrip>
     if (u.error != null) return fa ? u.error!.fa : u.error!.en;
     if (u.needsPermission) {
       return fa
-          ? 'اجازهٔ «نصب برنامه‌های ناشناس» را به RIQX بدهید و دوباره «نصب» را بزنید.'
-          : 'Allow RIQX to install unknown apps, then press Install again.';
+          ? 'اجازهٔ «نصب برنامه‌های ناشناس» را به RIQX Remote بدهید و دوباره «نصب» را بزنید.'
+          : 'Allow RIQX Remote to install unknown apps, then press Install again.';
     }
     return fa
-        ? 'نسخهٔ تازهٔ RIQX آماده است (${_iso(f.version)})'
-        : 'A new version of RIQX is ready (${f.version})';
+        ? 'نسخهٔ تازهٔ RIQX Remote آماده است (${_iso(f.version)})'
+        : 'A new version of RIQX Remote is ready (${f.version})';
   }
 
   @override

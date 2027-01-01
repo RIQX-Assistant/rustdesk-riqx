@@ -8,7 +8,7 @@ on:
         default: true
       upload-tag:
         type: string
-        default: "riqx-1.5.6"
+        default: "riqx-1.5.7"
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -49,7 +49,7 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
-  VERSION: "1.5.6"
+  VERSION: "1.5.7"
   NDK_VERSION: "r28c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
@@ -273,7 +273,7 @@ jobs:
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
           mv ./flutter/build/windows/${{ matrix.job.flutter-arch }}/runner/Release ./rustdesk
           # RIQX: the service, shortcuts and MSI expect <app name>.exe
-          mv ./rustdesk/rustdesk.exe ./rustdesk/RIQX.exe
+          mv ./rustdesk/rustdesk.exe "./rustdesk/RIQX Remote.exe"
 
           # Download usbmmidd_v2.zip and extract it to ./rustdesk
           Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
@@ -353,10 +353,10 @@ jobs:
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/RIQX.exe
+          python3 ./generate.py -f ../../rustdesk/ -o . -e "../../rustdesk/RIQX Remote.exe"
           popd
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/riqx-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
+          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/riqx-remote-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
@@ -376,13 +376,13 @@ jobs:
           RIQX_ARP: '{"Contact": {"msi": "ARPCONTACT", "v": "https://riqx.one"}, "HelpLink": {"msi": "ARPHELPLINK", "v": "https://riqx.one"}, "ReadMe": {"msi": "ARPREADME", "v": "https://riqx.one"}}'
         run: |
           pushd ./res/msi
-          # RIQX: own product name and UpgradeCode; removes an installed "RustDesk" MSI first
-          python preprocess.py --app-name RIQX -m "RIQX" --remove-app-name RustDesk --custom-arp $env:RIQX_ARP -d ../../rustdesk
+          # RIQX: own product name and UpgradeCode; removes the MSI of an earlier name ("RIQX", "RustDesk") first
+          python preprocess.py --app-name "RIQX Remote" --url-scheme riqx -m "RIQX" --remove-app-name RIQX --remove-app-name RustDesk --custom-arp $env:RIQX_ARP -d ../../rustdesk
           nuget restore msi.sln
           $msiPlatform = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
           msbuild msi.sln -p:Configuration=Release -p:Platform=$msiPlatform /p:TargetVersion=Windows10
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
-          mv $msi.FullName ../../SignOutput/riqx-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
+          mv $msi.FullName ../../SignOutput/riqx-remote-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
           sha256sum ../../SignOutput/riqx-*.msi
 
       - name: Sign rustdesk self-extracted file

@@ -31,7 +31,7 @@
     <application
         android:name=".MainApplication"
         android:icon="@mipmap/ic_launcher"
-        android:label="RIQX"
+        android:label="RIQX Remote"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true">
 
@@ -61,7 +61,7 @@
             android:name=".InputService"
             android:enabled="true"
             android:exported="false"
-            android:label="RIQX Input"
+            android:label="RIQX Remote Input"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

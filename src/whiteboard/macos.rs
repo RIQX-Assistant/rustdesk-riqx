@@ -82,7 +82,7 @@ fn create_windows(event_loop: &EventLoop<(String, CustomEvent)>) -> ResultType<V
         };
 
         let window_builder = WindowBuilder::new()
-            .with_title("RIQX whiteboard")
+            .with_title("RIQX Remote whiteboard")
             .with_transparent(true)
             .with_decorations(false)
             .with_position(monitor.position())
