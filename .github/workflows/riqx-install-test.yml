@@ -168,7 +168,8 @@ jobs:
           Start-Sleep 8
           Start-Process 'C:\Program Files\RIQX\RIQX.exe'; Start-Sleep 12
           $id0 = (& 'C:\Program Files\RIQX\RIQX.exe' --get-id | Out-String).Trim()
-          $h0 = (Get-FileHash "$sys\RIQX\config\RIQX.toml").Hash
+          Copy-Item "$sys\RIQX\config\RIQX.toml" before.toml
+          Copy-Item "$env:APPDATA\RIQX\config\RIQX.toml" before-user.toml
           Setup $env:NEW_KIND "new.$env:NEW_KIND"
           Check 'new service runs' (WaitRun 'RIQX Remote')
           foreach ($i in 1..60) { if (-not (Test-Path 'C:\Program Files\RIQX\RIQX.exe') -and -not (Get-Service RIQX -ErrorAction SilentlyContinue)) { break }; Start-Sleep 1 }
@@ -187,7 +188,10 @@ jobs:
           Check 'shortcuts' ($lnk -contains 'RIQX Remote.lnk' -and -not ($lnk | Where-Object { $_ -notmatch 'RIQX Remote' })) ($lnk -join ', ')
           $fw = @(Get-NetFirewallRule | Where-Object DisplayName -match 'RIQX').DisplayName | Sort-Object -Unique
           Check 'firewall' ("$fw" -eq 'RIQX Remote Service') ($fw -join ', ')
-          Check 'service key pair kept' ((Get-FileHash "$sys\RIQX Remote\config\RIQX Remote.toml").Hash -eq $h0)
+          Copy-Item "$sys\RIQX Remote\config\RIQX Remote.toml" after.toml
+          # Names of the changed fields only, never a value.
+          $diff = python -c "import tomllib as t; r=lambda f:t.load(open(f,'rb')); a,u,b=r('before.toml'),r('before-user.toml'),r('after.toml'); print('key_pair' if a['key_pair']!=b['key_pair'] else 'same', '| other changes:', [k for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)], '| user key = service key before:', u.get('key_pair')==a['key_pair'])"
+          Check 'service key pair kept' ("$diff".StartsWith('same ')) "$diff"
           Start-Process $exe; Start-Sleep 12
           $id1 = (& $exe --get-id | Out-String).Trim()
           Check 'device id kept' ($id0 -match '^\d{6,}$' -and $id1 -eq $id0)
