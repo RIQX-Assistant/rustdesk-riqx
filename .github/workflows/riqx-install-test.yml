@@ -1,0 +1,129 @@
+name: RIQX install test
+# Installs the published Windows installers on a throwaway machine: the MSI over
+# the previous release, and the EXE on its own. The machine cannot reach our server.
+
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        description: "Asset of the previous release: <tag>/<file>"
+        default: "riqx-1.5.6/riqx-1.5.6-x86_64.msi"
+      version:
+        description: "Version to test"
+        default: "1.5.7"
+
+permissions:
+  contents: read
+
+env:
+  BASE: https://github.com/${{ github.repository }}/releases/download
+  NEW: riqx-${{ inputs.version }}/riqx-remote-${{ inputs.version }}-x86_64
+  VER: ${{ inputs.version }}
+  OLD: ${{ inputs.old }}
+
+jobs:
+  msi-upgrade:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Cut the machine off from our server
+        shell: pwsh
+        run: Add-Content $env:SystemRoot\System32\drivers\etc\hosts "`n127.0.0.1 rd.riqx.one`n127.0.0.1 prd.riqx.one`n127.0.0.1 riqx.one"
+      - name: Upgrade and check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script:bad = 0
+          function Check($name, $ok, $info = '') { if ($ok) { "ok   $name $info" } else { "FAIL $name $info"; $script:bad++ } }
+          function Msi($verb, $target, $log) { (Start-Process msiexec -ArgumentList "$verb `"$target`" /qn /norestart /L*V $log" -Wait -PassThru).ExitCode }
+          function WaitRun($n) { foreach ($i in 1..30) { if ((Get-Service $n -ErrorAction SilentlyContinue).Status -eq 'Running') { return $true }; Start-Sleep 1 }; $false }
+          Invoke-WebRequest "$env:BASE/$env:OLD" -OutFile old.msi
+          Invoke-WebRequest "$env:BASE/$env:NEW.msi" -OutFile new.msi
+          $svcCfg = 'C:\Windows\ServiceProfiles\LocalService\AppData\Roaming'
+          Check 'old installs' ((Msi '/i' "$pwd\old.msi" old.log) -eq 0)
+          Check 'old service runs' (WaitRun 'RIQX')
+          Start-Process 'C:\Program Files\RIQX\RIQX.exe'; Start-Sleep 15
+          $id0 = (& 'C:\Program Files\RIQX\RIQX.exe' --get-id | Out-String).Trim()
+          Check 'old id' ($id0 -match '^\d{6,}$')
+          $h0 = (Get-FileHash "$svcCfg\RIQX\config\RIQX.toml").Hash
+          Check 'old user config' (Test-Path "$env:APPDATA\RIQX\config")
+          # The app stays open, as when its own update strip starts the MSI.
+          Check 'new installs' ((Msi '/i' "$pwd\new.msi" new.log) -eq 0)
+          Check 'new service runs' (WaitRun 'RIQX Remote')
+          Start-Sleep 5
+          Check 'old service gone' (-not (Get-Service RIQX -ErrorAction SilentlyContinue))
+          Check 'old process gone' (-not (Get-Process RIQX -ErrorAction SilentlyContinue))
+          Check 'old folder gone' (-not (Test-Path 'C:\Program Files\RIQX\RIQX.exe'))
+          $exe = 'C:\Program Files\RIQX Remote\RIQX Remote.exe'
+          Check 'new exe' (Test-Path $exe)
+          $apps = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -match 'RIQX|RustDesk')
+          Check 'one product' ($apps.Count -eq 1 -and $apps[0].DisplayName -eq 'RIQX Remote' -and $apps[0].DisplayVersion -like "$env:VER*") "$($apps.DisplayName) $($apps.DisplayVersion)"
+          $s = Get-CimInstance Win32_Service -Filter "Name='RIQX Remote'"
+          Check 'service command' ($s.PathName -eq "`"$exe`" --service") $s.PathName
+          $url = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\riqx\shell\open\command').'(default)'
+          Check 'riqx:// link' ($url -like "`"$exe`"*") $url
+          Check 'install folder key' ((Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\.riqx-remote').INSTALLFOLDER -eq 'C:\Program Files\RIQX Remote\')
+          Check 'old key gone' (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\.riqx'))
+          $lnk = @(Get-ChildItem "$env:PUBLIC\Desktop","$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*RIQX*.lnk').Name
+          Check 'shortcuts' ($lnk -contains 'RIQX Remote.lnk' -and $lnk -contains 'RIQX Remote Tray.lnk' -and -not ($lnk | Where-Object { $_ -notmatch 'RIQX Remote' })) ($lnk -join ', ')
+          $fw = @(Get-NetFirewallRule | Where-Object DisplayName -match 'RIQX').DisplayName | Sort-Object -Unique
+          Check 'firewall' ($fw.Count -ge 1 -and -not ($fw | Where-Object { $_ -notmatch 'RIQX Remote' })) ($fw -join ', ')
+          Check 'service key pair kept' ((Get-FileHash "$svcCfg\RIQX Remote\config\RIQX Remote.toml").Hash -eq $h0)
+          $v = (Get-Item $exe).VersionInfo
+          Check 'file properties' ($v.ProductName -eq 'RIQX Remote' -and $v.FileDescription -eq 'RIQX Remote' -and $v.LegalCopyright -match 'RustDesk \(AGPL-3.0\)') "$($v.FileDescription) / $($v.LegalCopyright)"
+          Start-Process $exe; Start-Sleep 15
+          $id1 = (& $exe --get-id | Out-String).Trim()
+          Check 'device id kept' ($id1 -eq $id0)
+          Check 'user config migrated' (Test-Path "$env:APPDATA\RIQX Remote\config\RIQX Remote2.toml")
+          Check 'window title' (@(Get-Process 'RIQX Remote').MainWindowTitle -contains 'RIQX Remote')
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size); $bmp.Save("$pwd\app.png")
+          Start-Process $exe '--uninstall-service'
+          foreach ($i in 1..30) { if (-not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue)) { break }; Start-Sleep 1 }
+          Check 'service removed by the app' (-not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue))
+          Start-Process $exe '--install-service'
+          Check 'service made by the app' (WaitRun 'RIQX Remote')
+          Check 'uninstalls' ((Msi '/x' "$pwd\new.msi" rm.log) -eq 0)
+          Check 'nothing left' (-not (Test-Path $exe) -and -not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue) -and -not (Test-Path 'Registry::HKEY_CLASSES_ROOT\riqx'))
+          if ($bad) { Write-Host "::error::$bad checks failed"; exit 1 }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: msi-upgrade
+          path: |
+            app.png
+            *.log
+
+  exe-install:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Cut the machine off from our server
+        shell: pwsh
+        run: Add-Content $env:SystemRoot\System32\drivers\etc\hosts "`n127.0.0.1 rd.riqx.one`n127.0.0.1 prd.riqx.one`n127.0.0.1 riqx.one"
+      - name: Install with the EXE and check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script:bad = 0
+          function Check($name, $ok, $info = '') { if ($ok) { "ok   $name $info" } else { "FAIL $name $info"; $script:bad++ } }
+          Invoke-WebRequest "$env:BASE/$env:NEW.exe" -OutFile setup.exe
+          $p = Start-Process .\setup.exe '--silent-install' -PassThru
+          foreach ($i in 1..90) { if ((Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue).Status -eq 'Running') { break }; Start-Sleep 1 }
+          Check 'service runs' ((Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue).Status -eq 'Running')
+          Start-Sleep 8
+          $exe = 'C:\Program Files\RIQX Remote\RIQX Remote.exe'
+          Check 'exe' (Test-Path $exe)
+          $k = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RIQX Remote' -ErrorAction SilentlyContinue
+          Check 'app list entry' ($k.DisplayName -eq 'RIQX Remote' -and $k.DisplayVersion -eq $env:VER -and $k.UninstallString -eq "`"$exe`" --uninstall") "$($k.DisplayVersion) $($k.UninstallString)"
+          $url = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\riqx\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+          Check 'riqx:// link' ($url -like "`"$exe`"*") $url
+          Check 'extension key' (Test-Path 'Registry::HKEY_CLASSES_ROOT\.riqx-remote')
+          Check 'extraction folder' (Test-Path "$env:LOCALAPPDATA\riqx remote")
+          Start-Process $exe '--uninstall'
+          foreach ($i in 1..60) { if (-not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue) -and -not (Test-Path $exe)) { break }; Start-Sleep 1 }
+          Check 'uninstalls' (-not (Get-Service 'RIQX Remote' -ErrorAction SilentlyContinue) -and -not (Test-Path $exe))
+          Check 'entry removed' (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RIQX Remote'))
+          if ($bad) { Write-Host "::error::$bad checks failed"; exit 1 }
