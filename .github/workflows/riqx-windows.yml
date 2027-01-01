@@ -145,6 +145,16 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # The windows-2022 image no longer has unzip, which flutter-action calls as
+      # `unzip -q -o <archive> -d <dir>`.
+      - name: Provide unzip
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/unzip-shim"
+          printf '%s\n' '#!/bin/bash' '[ "$1 $2 $4" = "-q -o -d" ] || { echo "unexpected unzip call: $*"; exit 2; }' 'exec 7z x -y -bso0 -bsp0 "-o$5" "$3"' > "$RUNNER_TEMP/unzip-shim/unzip"
+          chmod +x "$RUNNER_TEMP/unzip-shim/unzip"
+          echo "$RUNNER_TEMP/unzip-shim" >> "$GITHUB_PATH"
+
       - name: Install flutter
         id: flutter
         # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
